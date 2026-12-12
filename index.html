@@ -212,6 +212,14 @@ input[type=file]{position:absolute;opacity:0;width:0;height:0}
   });
   document.getElementById('color').addEventListener('click',function(){pi++;applyMode();});
 
+  /* Receive a model sent by another page (e.g. the lithophane maker) */
+  window.addEventListener('message',function(e){
+    var d=e.data;
+    if(!d||d.type!=='stl-model'||!(d.buffer instanceof ArrayBuffer)) return;
+    load(d.buffer,d.name||'model.stl');
+  });
+  if(window.opener){ try{ window.opener.postMessage({type:'stl-viewer-ready'},'*'); }catch(x){} }
+
   resize(); render();
 })();
 </script>
