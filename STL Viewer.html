@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STL Viewer</title>
+<meta name="claude:search" content="A browser-based STL viewer. Open a 3D-printing or CAD .stl file (binary or ASCII), then orbit, pan and zoom the model, switch between solid, wireframe and flat shading, and see its dimensions and triangle count. Works on phones and desktop.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+:root{
+  --bg:#1b2024; --bg2:#262d33; --ink:#e8edf0; --mute:#8d9aa4; --accent:#4cc3b8; --line:#38424a;
+  box-sizing:border-box; padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme:light){
+  :root:not([data-theme="dark"]){--bg:#e9edef;--bg2:#fff;--ink:#1c2429;--mute:#5d6b75;--accent:#0f8a80;--line:#c5cdd2}
+}
+:root[data-theme="light"]{--bg:#e9edef;--bg2:#fff;--ink:#1c2429;--mute:#5d6b75;--accent:#0f8a80;--line:#c5cdd2}
+:root[data-theme="dark"]{--bg:#1b2024;--bg2:#262d33;--ink:#e8edf0;--mute:#8d9aa4;--accent:#4cc3b8;--line:#38424a}
+html{scroll-padding-top:env(safe-area-inset-top,0px);height:100%}
+*{box-sizing:border-box}
+body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.4 "Trebuchet MS","Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg2);border-bottom:1px solid var(--line)}
+h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.2px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button,.btn{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer;min-height:40px}
+button:hover,.btn:hover{border-color:var(--accent)}
+button:focus-visible,.btn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+button.on{background:var(--accent);color:#04201d;border-color:var(--accent)}
+.btn.primary{background:var(--accent);color:#04201d;border-color:var(--accent);font-weight:700}
+#stage{position:relative;flex:1;min-height:0}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:24px;pointer-events:none}
+#empty p{margin:0;color:var(--mute);max-width:30ch}
+#empty .btn{pointer-events:auto}
+#drop{position:absolute;inset:8px;border:2px dashed var(--accent);border-radius:12px;display:none;pointer-events:none}
+#info{position:absolute;left:10px;bottom:10px;background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;color:var(--mute);display:none}
+#info b{color:var(--ink);font-weight:600}
+#err{position:absolute;left:10px;right:10px;top:10px;background:#7a2a2a;color:#fff;padding:8px 12px;border-radius:8px;display:none}
+footer{display:flex;gap:8px;padding:10px 14px;background:var(--bg2);border-top:1px solid var(--line);overflow-x:auto}
+footer button{white-space:nowrap}
+input[type=file]{position:absolute;opacity:0;width:0;height:0}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="name">STL Viewer</h1>
+  <label class="btn primary">Open STL<input id="file" type="file" accept=".stl,model/stl,application/sla"></label>
+</header>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div id="empty">
+    <p>Open an STL file to inspect it. You can also drop one here.</p>
+    <label class="btn primary">Choose STL file<input id="file2" type="file" accept=".stl"></label>
+  </div>
+  <div id="drop"></div>
+  <div id="info"></div>
+  <div id="err"></div>
+</div>
+<footer>
+  <button data-m="solid" class="on">Solid</button>
+  <button data-m="flat">Flat</button>
+  <button data-m="wire">Wireframe</button>
+  <button id="grid" class="on">Grid</button>
+  <button id="reset">Reset view</button>
+  <button id="color">Color</button>
+</footer>
+<script>
+(function(){
+  var canvas=document.getElementById('c'), stage=document.getElementById('stage');
+  var renderer=new THREE.WebGLRenderer({canvas:canvas,antialias:true});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+  var scene=new THREE.Scene();
+  var camera=new THREE.PerspectiveCamera(45,1,0.1,10000);
+  scene.add(new THREE.HemisphereLight(0xffffff,0x445566,0.8));
+  var key=new THREE.DirectionalLight(0xffffff,0.9); key.position.set(1,2,1.5); scene.add(key);
+  var fill=new THREE.DirectionalLight(0xffffff,0.35); fill.position.set(-1.5,-0.5,-1); scene.add(fill);
+
+  var palette=[0x4cc3b8,0xe0a458,0xc9d1d6,0xd9667a,0x7fa7e8];
+  var pi=0, mesh=null, grid=null, mode='solid';
+  var target=new THREE.Vector3(), sph={r:100,theta:0.8,phi:1.0}, home=null;
+
+  function bg(){return getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();}
+  function resize(){
+    var w=stage.clientWidth,h=stage.clientHeight;
+    renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize',resize);
+  function updateCam(){
+    sph.phi=Math.max(0.05,Math.min(Math.PI-0.05,sph.phi));
+    camera.position.set(
+      target.x+sph.r*Math.sin(sph.phi)*Math.cos(sph.theta),
+      target.y+sph.r*Math.cos(sph.phi),
+      target.z+sph.r*Math.sin(sph.phi)*Math.sin(sph.theta));
+    camera.lookAt(target);
+  }
+  function render(){
+    renderer.setClearColor(new THREE.Color(bg()||'#1b2024'),1);
+    updateCam(); renderer.render(scene,camera); requestAnimationFrame(render);
+  }
+
+  /* Orbit / pan / zoom: one finger rotates, two fingers pan and pinch, wheel zooms, right-drag pans */
+  var ptrs={}, last=null;
+  canvas.addEventListener('pointerdown',function(e){canvas.setPointerCapture(e.pointerId);ptrs[e.pointerId]={x:e.clientX,y:e.clientY,b:e.button};last=null;});
+  canvas.addEventListener('pointerup',function(e){delete ptrs[e.pointerId];last=null;});
+  canvas.addEventListener('pointercancel',function(e){delete ptrs[e.pointerId];last=null;});
+  function pan(dx,dy){
+    var s=sph.r*Math.tan(camera.fov*Math.PI/360)*2/canvas.clientHeight;
+    var right=new THREE.Vector3().setFromMatrixColumn(camera.matrix,0);
+    var up=new THREE.Vector3().setFromMatrixColumn(camera.matrix,1);
+    target.addScaledVector(right,-dx*s).addScaledVector(up,dy*s);
+  }
+  canvas.addEventListener('pointermove',function(e){
+    var p=ptrs[e.pointerId]; if(!p) return;
+    var ids=Object.keys(ptrs);
+    if(ids.length===1){
+      var dx=e.clientX-p.x, dy=e.clientY-p.y;
+      if(p.b===2||e.shiftKey) pan(dx,dy); else {sph.theta-=dx*0.008; sph.phi-=dy*0.008;}
+    } else if(ids.length===2){
+      var o=ptrs[ids.filter(function(i){return i!=e.pointerId;})[0]];
+      var d0=Math.hypot(p.x-o.x,p.y-o.y), d1=Math.hypot(e.clientX-o.x,e.clientY-o.y);
+      if(d0>0) sph.r=Math.max(0.01,sph.r*d0/d1);
+      pan((e.clientX-p.x)/2,(e.clientY-p.y)/2);
+    }
+    p.x=e.clientX; p.y=e.clientY;
+  });
+  canvas.addEventListener('wheel',function(e){e.preventDefault();sph.r*=Math.exp(e.deltaY*0.0012);},{passive:false});
+  canvas.addEventListener('contextmenu',function(e){e.preventDefault();});
+
+  /* STL parsing: binary and ASCII */
+  function parseSTL(buf){
+    var dv=new DataView(buf), n=dv.getUint32(80,true);
+    var isBinary=buf.byteLength===84+n*50;
+    if(!isBinary){
+      var head=new TextDecoder().decode(new Uint8Array(buf,0,Math.min(256,buf.byteLength))).trim().toLowerCase();
+      if(head.indexOf('solid')!==0) isBinary=true;
+    }
+    var pos;
+    if(isBinary){
+      n=Math.floor((buf.byteLength-84)/50);
+      if(n<=0) throw new Error('This file has no triangles.');
+      pos=new Float32Array(n*9);
+      for(var i=0;i<n;i++){var o=84+i*50+12;for(var k=0;k<9;k++)pos[i*9+k]=dv.getFloat32(o+k*4,true);}
+    } else {
+      var txt=new TextDecoder().decode(buf), re=/vertex\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)/g, m, a=[];
+      while((m=re.exec(txt))) a.push(+m[1],+m[2],+m[3]);
+      if(a.length<9) throw new Error('No triangles found. Is this a valid STL file?');
+      pos=new Float32Array(a);
+    }
+    return pos;
+  }
+
+  function materialFor(){
+    var c=palette[pi%palette.length];
+    if(mode==='wire') return new THREE.MeshBasicMaterial({color:c,wireframe:true});
+    return new THREE.MeshStandardMaterial({color:c,metalness:0.1,roughness:0.55,flatShading:mode==='flat',side:THREE.DoubleSide});
+  }
+  function applyMode(){
+    if(!mesh) return;
+    mesh.material.dispose(); mesh.material=materialFor();
+  }
+
+  function load(buf,name){
+    var err=document.getElementById('err'); err.style.display='none';
+    try{
+      var pos=parseSTL(buf);
+      var g=new THREE.BufferGeometry();
+      g.setAttribute('position',new THREE.BufferAttribute(pos,3));
+      g.computeVertexNormals();
+      g.computeBoundingBox();
+      var bb=g.boundingBox, c=new THREE.Vector3(); bb.getCenter(c);
+      var size=new THREE.Vector3(); bb.getSize(size);
+      g.translate(-c.x,-bb.min.y,-c.z);
+      if(mesh){scene.remove(mesh);mesh.geometry.dispose();mesh.material.dispose();}
+      mesh=new THREE.Mesh(g,materialFor()); scene.add(mesh);
+      var big=Math.max(size.x,size.y,size.z)||1;
+      if(grid) scene.remove(grid);
+      var gs=Math.pow(10,Math.ceil(Math.log10(big*2)));
+      grid=new THREE.GridHelper(gs,20,0x4cc3b8,0x4a5660);
+      grid.material.opacity=0.45; grid.material.transparent=true;
+      grid.visible=document.getElementById('grid').classList.contains('on'); scene.add(grid);
+      target.set(0,size.y/2,0);
+      sph={r:big*2.2,theta:0.8,phi:1.15}; home={t:target.clone(),s:Object.assign({},sph)};
+      camera.near=big/500; camera.far=big*100; camera.updateProjectionMatrix();
+      document.getElementById('empty').style.display='none';
+      document.getElementById('name').textContent=name;
+      var info=document.getElementById('info'); info.style.display='block';
+      var f=function(v){return v.toFixed(v<10?2:1);};
+      info.innerHTML='<b>'+(pos.length/9).toLocaleString()+'</b> triangles<br>Size <b>'+f(size.x)+' × '+f(size.y)+' × '+f(size.z)+'</b> (file units)';
+    }catch(ex){
+      err.textContent=ex.message||'Could not read this file.'; err.style.display='block';
+    }
+  }
+
+  function pick(f){ if(!f) return; var r=new FileReader(); r.onload=function(){load(r.result,f.name);}; r.readAsArrayBuffer(f); }
+  ['file','file2'].forEach(function(id){document.getElementById(id).addEventListener('change',function(e){pick(e.target.files[0]);e.target.value='';});});
+  var drop=document.getElementById('drop');
+  ['dragenter','dragover'].forEach(function(t){stage.addEventListener(t,function(e){e.preventDefault();drop.style.display='block';});});
+  ['dragleave','drop'].forEach(function(t){stage.addEventListener(t,function(e){e.preventDefault();drop.style.display='none';});});
+  stage.addEventListener('drop',function(e){pick(e.dataTransfer.files[0]);});
+
+  document.querySelectorAll('footer [data-m]').forEach(function(b){
+    b.addEventListener('click',function(){
+      mode=b.dataset.m;
+      document.querySelectorAll('footer [data-m]').forEach(function(x){x.classList.toggle('on',x===b);});
+      applyMode();
+    });
+  });
+  document.getElementById('grid').addEventListener('click',function(){
+    this.classList.toggle('on'); if(grid) grid.visible=this.classList.contains('on');
+  });
+  document.getElementById('reset').addEventListener('click',function(){
+    if(home){target.copy(home.t);sph=Object.assign({},home.s);}
+  });
+  document.getElementById('color').addEventListener('click',function(){pi++;applyMode();});
+
+  resize(); render();
+})();
+</script>
+</body>
+</html>
